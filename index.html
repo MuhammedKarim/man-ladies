@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Kalimat</title>
+  <style>
+    html, body {
+      cursor: none;
+      height: 100%;
+      margin: 0;
+      background: url('background.png') no-repeat center center fixed;
+      background-size: cover;
+    }
+    #dim-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      background: rgba(0, 0, 0, 0.6);
+      pointer-events: none;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <!-- <div id="dim-overlay"></div> -->
+  <script>
+    const API_URL = 'https://live-status.muhammedkarim.workers.dev/';
+    let isLive = false;
+    let intervalId = null;
+
+    const LIVE_STATUS_URL = API_URL;
+    let liveStatusRequest = null;
+    let liveStatusCheckInProgress = false;
+    let kalimatRequestInProgress = false;
+    let consecutiveOfflineResponses = 0;
+    let kalimatGeneration = 0;
+    let kalimatImageRequestId = 0;
+    let pendingKalimat = null;
+
+    async function getValidLiveStatus() {
+      // Both pollers share an in-flight request; failures never become offline signals.
+      if (liveStatusRequest) return liveStatusRequest;
+      liveStatusRequest = (async () => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 4000);
+        try {
+          const response = await fetch(LIVE_STATUS_URL, { cache: 'no-store', signal: controller.signal });
+          if (!response.ok) throw new Error('Live-status HTTP ' + response.status);
+          const status = await response.json();
+          if (!status || typeof status.isLive !== 'boolean' ||
+              (status.isLive && (typeof status.kalimat !== 'string' || !status.kalimat.trim()))) {
+            throw new Error('Invalid live-status response');
+          }
+          return status;
+        } finally {
+          clearTimeout(timeout);
+        }
+      })();
+      try {
+        return await liveStatusRequest;
+      } finally {
+        liveStatusRequest = null;
+      }
+    }
+
+    async function checkLiveStatus() {
+      if (liveStatusCheckInProgress) return;
+      liveStatusCheckInProgress = true;
+      try {
+        const status = await getValidLiveStatus();
+        if (status.isLive) consecutiveOfflineResponses = 0;
+        else if (++consecutiveOfflineResponses < 2) return;
+
+        if (status.isLive) startKalimatPolling();
+        else stopKalimatPolling();
+      } catch (err) {
+        console.error('Failed to fetch live status; keeping existing display:', err);
+      } finally {
+        liveStatusCheckInProgress = false;
+      }
+    }
+
+    let currentKalimat = null;
+    let kalimatInterval = null;
+
+    async function fetchKalimatStatus() {
+      if (!kalimatInterval || kalimatRequestInProgress) return;
+      kalimatRequestInProgress = true;
+      const generation = kalimatGeneration;
+      try {
+        const status = await getValidLiveStatus();
+        if (!kalimatInterval || generation !== kalimatGeneration || !status.isLive) return;
+        if (status.kalimat === 'blank' && (currentKalimat === 'Dua' || currentKalimat === '')) {
+          setBackground(null);
+          currentKalimat = '';
+          return;
+        }
+        if (status.kalimat !== currentKalimat) setBackground(status.kalimat);
+        else {
+          kalimatImageRequestId++;
+          pendingKalimat = null;
+        }
+      } catch (err) {
+        console.error('Failed to fetch Kalimat; keeping existing display:', err);
+      } finally {
+        kalimatRequestInProgress = false;
+      }
+    }
+
+    function startKalimatPolling() {
+      if (!kalimatInterval) kalimatInterval = setInterval(fetchKalimatStatus, 1000);
+    }
+
+    function stopKalimatPolling() {
+      if (!kalimatInterval) return;
+      clearInterval(kalimatInterval);
+      kalimatInterval = null;
+      kalimatGeneration++;
+      setBackground(null);
+      currentKalimat = null;
+    }
+
+    function setBackground(imageName) {
+      if (imageName !== null && pendingKalimat === imageName) return;
+      pendingKalimat = imageName;
+      const generation = kalimatGeneration;
+      const imageRequestId = ++kalimatImageRequestId;
+      if (imageName === null) {
+        document.body.style.backgroundImage = "url('background.png')";
+        return;
+      }
+      const timestampedUrl = 'kalimat/' + imageName + '.png?t=' + Date.now();
+      const img = new Image();
+      img.onload = () => {
+        if (!kalimatInterval || generation !== kalimatGeneration || imageRequestId !== kalimatImageRequestId) return;
+        pendingKalimat = null;
+        document.body.style.backgroundImage = "url('" + timestampedUrl + "')";
+        currentKalimat = imageName;
+      };
+      img.onerror = () => {
+        if (imageRequestId === kalimatImageRequestId) pendingKalimat = null;
+        console.warn('Missing Kalimat image; keeping existing display:', timestampedUrl);
+      };
+      img.src = timestampedUrl;
+    }
+
+    let currentVersion = null;
+    function checkVersionAndReload() {
+      fetch(`version.json?t=${Date.now()}`)
+        .then(res => res.json())
+        .then(data => {
+          if (currentVersion && data.version !== currentVersion) {
+            location.reload(true);
+          }
+          currentVersion = data.version;
+        });
+    }
+
+    checkLiveStatus();
+    setInterval(checkLiveStatus, 5000);
+    setInterval(checkVersionAndReload, 60000);
+  </script>
+</body>
+</html>
